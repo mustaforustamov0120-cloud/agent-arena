@@ -7,6 +7,8 @@ name: Release
 on:
   release:
     types: [published]
+  # Manual retry for a release whose publish failed: Actions -> Release -> Run workflow.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,6 +30,7 @@ jobs:
       - run: npm --version
 
       - name: Check the release tag matches package.json
+        if: github.event_name == 'release'
         run: |
           version=$(node -p "require('./package.json').version")
           if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
@@ -39,7 +42,8 @@ jobs:
       - run: npm test
 
       # Provenance is added automatically for trusted publishing from a public repo.
-      - run: npm stage publish --access public
+      # --loglevel verbose prints why npm accepts or rejects the GitHub OIDC token.
+      - run: npm stage publish --access public --loglevel verbose
 
       - name: Next step
         run: echo "::notice::Staged. Approve it at https://www.npmjs.com/settings/~/staged-packages (needs your 2FA)."
