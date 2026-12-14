@@ -1,0 +1,16 @@
+{
+  "test": "npm test",
+  "setup": "npm ci",
+  "timeout": "20m",
+  "agents": ["claude", "codex", "opencode", "aider"],
+  "models": {
+    "claude": "sonnet"
+  },
+  "customAgents": {
+    "aider": {
+      "command": "aider",
+      "args": ["--yes-always", "--no-auto-commits", "--message", "{prompt}"],
+      "displayName": "Aider"
+    }
+  }
+}
