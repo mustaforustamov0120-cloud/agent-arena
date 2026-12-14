@@ -1,0 +1,45 @@
+# Publishes a GitHub Release to npm with Trusted Publishing (OIDC): no tokens in this repo.
+# The version is *staged*; a maintainer approves it on npmjs.com (Staged Packages) with 2FA.
+# The npm side is configured at npmjs.com -> devarena -> Settings -> Trusted publishing,
+# with workflow filename "release.yml". Renaming this file breaks publishing.
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write # lets npm verify this run came from this repo and workflow
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # Staged publishing needs a recent npm 11; Node's bundled npm may lag behind.
+      - run: npm install -g npm@11
+      - run: npm --version
+
+      - name: Check the release tag matches package.json
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Release tag ${GITHUB_REF_NAME} does not match package.json version v${version}"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm test
+
+      # Provenance is added automatically for trusted publishing from a public repo.
+      - run: npm stage publish --access public
+
+      - name: Next step
+        run: echo "::notice::Staged. Approve it at https://www.npmjs.com/settings/~/staged-packages (needs your 2FA)."

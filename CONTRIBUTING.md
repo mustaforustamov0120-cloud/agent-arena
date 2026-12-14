@@ -27,3 +27,12 @@ and costs nothing.
 - Keep it fair: every agent gets the same prompt, the same commit and the same test.
 - Default to safe permissions. Anything that lets an agent run arbitrary commands goes behind `--full-auto`.
 - No telemetry. Nothing leaves the user's machine except what the agents themselves send.
+
+## Releasing (maintainers)
+
+Releases go to npm as `devarena` through npm Trusted Publishing: no npm tokens live in this repo.
+
+1. Bump the version: `npm version patch` (or `minor`), then `git push --follow-tags`.
+2. Create a GitHub Release for that tag: `gh release create v0.1.1 --generate-notes`.
+3. The `Release` workflow tests the code and *stages* the version on npm.
+4. Approve it at npmjs.com → Staged Packages, with your 2FA. Only then does it go live.
