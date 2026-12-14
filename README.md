@@ -4,7 +4,7 @@
 Give Claude Code, Codex, OpenCode, Cursor and Gemini CLI the exact same task, from the exact same commit, and let your own tests pick the winner.
 
 ```sh
-npx agentarena "Fix the flaky date parser test" --test "npm test"
+npx devarena "Fix the flaky date parser test" --test "npm test"
 ```
 
 Public benchmarks tell you how agents do on someone else's repo. agent-arena tells you how they do on yours: your stack, your conventions, your weird build. You get pass/fail, wall time, cost, tokens, the full diff of every attempt, and a report you can share.
@@ -33,13 +33,13 @@ Keep it:  agent-arena apply claude
 
 ```sh
 # 1. See which agents you have
-npx agentarena doctor
+npx devarena doctor
 
 # 2. Race them (inside any git repo)
-npx agentarena "Add input validation to POST /signup" --test "npm test"
+npx devarena "Add input validation to POST /signup" --test "npm test"
 
 # 3. Like the winner's change? Keep it.
-npx agentarena apply claude
+npx devarena apply claude
 ```
 
 Requires Node 20+, git, and at least one agent CLI installed and logged in.

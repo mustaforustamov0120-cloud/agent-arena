@@ -1,5 +1,5 @@
 {
-  "name": "agentarena",
+  "name": "devarena",
   "version": "0.1.0",
   "description": "Race Claude Code, Codex, OpenCode, Cursor and Gemini CLI on the same task in YOUR repo. Get pass/fail, time, cost and a shareable report.",
   "homepage": "https://github.com/mustaforustamov0120-cloud/agent-arena#readme",
@@ -13,7 +13,7 @@
   "type": "module",
   "bin": {
     "agent-arena": "dist/src/cli.js",
-    "agentarena": "dist/src/cli.js"
+    "devarena": "dist/src/cli.js"
   },
   "files": [
     "dist/src",
