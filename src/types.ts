@@ -10,6 +10,10 @@ export interface AgentUsage {
   reportedError?: boolean;
   /** The agent's own explanation, when it gave one (e.g. "model not supported"). */
   errorMessage?: string;
+  /** Model the agent says it used. */
+  model?: string;
+  /** Tool calls: commands run, files edited, files read. */
+  actions?: number;
 }
 
 export interface BuildContext {
@@ -18,6 +22,8 @@ export interface BuildContext {
   model?: string;
   /** Let the agent run shell commands without asking. Off by default. */
   fullAuto: boolean;
+  /** The judge. Agents that ask before running commands may run exactly this one. */
+  testCommand?: string;
 }
 
 export interface Invocation {
@@ -38,6 +44,10 @@ export interface AgentAdapter {
   experimental?: boolean;
   build(ctx: BuildContext): Invocation;
   parse(stdout: string): AgentUsage;
+  /** One line of live output -> what the agent is doing right now ("run npm test"), if anything. */
+  activity?(line: string, cwd?: string): string | undefined;
+  /** Model used when none is passed with --model, e.g. from the agent's own config file. */
+  defaultModel?(): string | undefined;
 }
 
 export interface DiffStat {
@@ -55,17 +65,28 @@ export interface CommandResult {
   stderr: string;
 }
 
+export interface TestResult {
+  passed: boolean;
+  exitCode: number | null;
+  durationMs: number;
+  outputTail: string;
+  timedOut: boolean;
+}
+
 export interface AgentRunResult {
   agent: string;
   displayName: string;
   version?: string;
+  model?: string;
   run: number;
   status: 'passed' | 'failed' | 'error' | 'timeout' | 'skipped' | 'done';
   durationMs: number;
   usage: AgentUsage;
   agentExitCode: number | null;
-  test?: { passed: boolean; exitCode: number | null; durationMs: number; outputTail: string; timedOut: boolean };
+  test?: TestResult;
   diff: DiffStat;
+  /** Existing test files the agent changed or deleted. Reverted before judging unless edits were allowed. */
+  testEdits?: { files: string[]; reverted: boolean; patchFile?: string };
   patchFile?: string;
   logFile?: string;
   error?: string;
@@ -83,6 +104,12 @@ export interface ArenaRun {
   testCommand?: string;
   setupCommand?: string;
   fullAuto: boolean;
+  /** Test files were restored to the original before judging. */
+  protectTests?: boolean;
+  /** The test on the untouched commit, before any agent. */
+  baseline?: TestResult & { error?: string };
+  /** Stopped early with Ctrl+C. */
+  aborted?: boolean;
   results: AgentRunResult[];
   tool: { name: string; version: string };
 }

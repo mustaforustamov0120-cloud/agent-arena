@@ -3,12 +3,14 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadConfig, parseDuration } from './config.js';
+import { detectProject } from './detect.js';
 import * as git from './git.js';
+import { LiveView } from './live.js';
 import { run } from './proc.js';
 import { summarize, winner } from './rank.js';
 import { htmlReport } from './report/html.js';
 import { markdownSummary, terminalTable } from './report/text.js';
-import { detectAgents, runArena } from './runner.js';
+import { detectAgents, pickAgents, runArena } from './runner.js';
 import type { ArenaRun } from './types.js';
 import { TOOL_VERSION } from './version.js';
 
@@ -23,13 +25,16 @@ Usage
 
 Options for a race
   -a, --agents <ids>      comma-separated: claude,codex,opencode,cursor,gemini or your own
-  -t, --test <cmd>        command that decides who passes, e.g. "npm test"
-  -s, --setup <cmd>       run in each fresh worktree before the agent, e.g. "npm ci"
+  -t, --test <cmd>        command that decides who passes (default: detected, e.g. "npm test")
+  -s, --setup <cmd>       run in each fresh worktree first (default: detected, e.g. "npm ci")
+      --no-setup          don't install dependencies in the worktrees
   -n, --runs <n>          runs per agent (default 1)
       --timeout <d>       per-agent time limit (default 20m)
       --test-timeout <d>  time limit for setup and test (default 10m)
   -m, --model <a=model>   model for one agent, repeatable: -m claude=opus -m codex=gpt-5.5
-  -p, --parallel          run agents at the same time
+      --sequential        one agent at a time (default: all at once)
+      --allow-test-edits  judge with the agents' edits to existing tests (default: reverted)
+      --no-baseline       skip the test run on the untouched code
       --full-auto         let agents run any shell command without asking (use a VM or container)
       --keep              keep the worktrees after the race
       --raw-prompt        send the task exactly as written
@@ -63,14 +68,23 @@ function openFile(file: string): void {
 }
 
 async function cmdDoctor(): Promise<void> {
-  const root = await git.repoRoot(process.cwd()).catch(() => process.cwd());
-  const detected = await detectAgents(loadConfig(root));
+  const root = await git.repoRoot(process.cwd()).catch(() => undefined);
+  const detected = await detectAgents(loadConfig(root ?? process.cwd()));
   for (const d of detected) {
     const mark = d.path ? '✔' : '✘';
     const tag = d.adapter.experimental ? ' (experimental)' : '';
     const info = d.path ? (d.version ?? d.path) : `not found (${d.adapter.bin})`;
-    process.stdout.write(`${mark} ${d.adapter.id.padEnd(10)} ${d.adapter.displayName}${tag}: ${info}\n`);
+    const model = d.path ? d.adapter.defaultModel?.() : undefined;
+    process.stdout.write(`${mark} ${d.adapter.id.padEnd(10)} ${d.adapter.displayName}${tag}: ${info}${model ? ` · model ${model}` : ''}\n`);
   }
+  if (!root) return void process.stdout.write('\nNot inside a git repository: races run in one.\n');
+  const config = loadConfig(root);
+  const guess = detectProject(root);
+  const test = config.test ?? guess.test;
+  const setup = config.setup ?? guess.setup;
+  process.stdout.write(`\nThis repo: ${guess.kind ?? 'unknown project type'}\n`);
+  process.stdout.write(`  test:  ${test ?? 'none found, pass --test "<command>"'}\n`);
+  process.stdout.write(`  setup: ${setup ?? 'none'}\n`);
 }
 
 function runDirs(root: string): string[] {
@@ -123,11 +137,16 @@ async function cmdRun(argv: string[]): Promise<void> {
       agents: { type: 'string', short: 'a' },
       test: { type: 'string', short: 't' },
       setup: { type: 'string', short: 's' },
+      'no-setup': { type: 'boolean' },
       runs: { type: 'string', short: 'n' },
       timeout: { type: 'string' },
       'test-timeout': { type: 'string' },
       model: { type: 'string', short: 'm', multiple: true },
+      // Parallel is the default since 0.2; -p is still accepted.
       parallel: { type: 'boolean', short: 'p' },
+      sequential: { type: 'boolean' },
+      'allow-test-edits': { type: 'boolean' },
+      'no-baseline': { type: 'boolean' },
       'full-auto': { type: 'boolean' },
       keep: { type: 'boolean' },
       'raw-prompt': { type: 'boolean' },
@@ -148,30 +167,70 @@ async function cmdRun(argv: string[]): Promise<void> {
   const runs = Number(values.runs ?? 1);
   if (!Number.isInteger(runs) || runs < 1 || runs > 20) fail('--runs must be a whole number from 1 to 20');
 
-  const test = values.test ?? config.test;
-  if (!test) process.stdout.write('! No --test command: agents are ranked by finishing cleanly, then cost and time.\n');
-  if (values['full-auto']) {
-    process.stdout.write('! --full-auto: agents may run any command on this machine. Prefer a VM or container.\n');
-  }
-  process.stdout.write(`\n🏟  agent-arena · ${relative(process.cwd(), root) || '.'}\n   ${task.split(/\r?\n/)[0]}\n\n`);
+  const guess = detectProject(root);
+  const test = values.test ?? config.test ?? guess.test;
+  const setup = values['no-setup'] ? undefined : (values.setup ?? config.setup ?? guess.setup);
+  const out = (m: string) => process.stdout.write(`${m}\n`);
 
-  const { run: arena, outDir } = await runArena({
-    cwd: root,
-    task,
-    config,
-    agents: values.agents?.split(',').map((s) => s.trim()).filter(Boolean),
-    test,
-    setup: values.setup ?? config.setup,
-    runs,
-    timeoutMs: parseDuration(values.timeout ?? config.timeout, 20 * 60_000),
-    testTimeoutMs: parseDuration(values['test-timeout'] ?? config.testTimeout, 10 * 60_000),
-    parallel: values.parallel ?? false,
-    fullAuto: values['full-auto'] ?? false,
-    keepWorktrees: values.keep ?? false,
-    rawPrompt: values['raw-prompt'] ?? false,
-    models,
-    log: (m) => process.stdout.write(`${m}\n`),
-  });
+  out(`\n🏟  agent-arena ${TOOL_VERSION} · ${relative(process.cwd(), root) || '.'}\n   ${task.split(/\r?\n/)[0]}\n`);
+  const auto = (v: string | undefined, explicit: string | undefined) => (v && !explicit ? ' (detected)' : '');
+  if (test) out(`   judge: ${test}${auto(test, values.test ?? config.test)}`);
+  else out('! No test command found: agents are ranked by finishing cleanly, then time. Pass --test "<command>".');
+  if (setup) out(`   setup: ${setup}${auto(setup, values.setup ?? config.setup)}, in every worktree`);
+  if (values['full-auto']) out('! --full-auto: agents may run any command on this machine. Prefer a VM or container.');
+  out('');
+
+  const agents = values.agents?.split(',').map((s) => s.trim()).filter(Boolean);
+  const labels: string[] = [];
+  for (const id of pickAgents(await detectAgents(config), agents, config)) {
+    for (let n = 1; n <= runs; n++) labels.push(runs > 1 ? `${id}#${n}` : id);
+  }
+  const view = new LiveView();
+  for (const l of labels) view.add(l);
+
+  // First Ctrl+C: stop the agents, clean up, keep what finished. Second: quit at once.
+  const stop = new AbortController();
+  const onSigint = () => {
+    if (stop.signal.aborted) process.exit(130);
+    stop.abort();
+    view.log('\n! Stopping the agents and cleaning up… (Ctrl+C again to quit now)');
+  };
+  process.on('SIGINT', onSigint);
+
+  view.start();
+  let result: Awaited<ReturnType<typeof runArena>>;
+  try {
+    result = await runArena({
+      cwd: root,
+      task,
+      config,
+      agents,
+      test,
+      setup,
+      runs,
+      timeoutMs: parseDuration(values.timeout ?? config.timeout, 20 * 60_000),
+      testTimeoutMs: parseDuration(values['test-timeout'] ?? config.testTimeout, 10 * 60_000),
+      parallel: !values.sequential,
+      fullAuto: values['full-auto'] ?? false,
+      keepWorktrees: values.keep ?? false,
+      rawPrompt: values['raw-prompt'] ?? false,
+      protectTests: !values['allow-test-edits'],
+      baseline: !values['no-baseline'],
+      models,
+      signal: stop.signal,
+      log: (m) => view.log(m),
+      onUpdate: (label, u) => view.update(label, u),
+      onBaseline: (b) => {
+        if (b.error) view.log(`! Baseline: could not run the test on the untouched code: ${b.error.split(/\r?\n/)[0]}`);
+        else if (b.passed) view.log(`! Baseline: \`${test}\` already passes before any change, so it can't tell the agents apart.`);
+        else view.log('✓ Baseline: the test fails on the untouched code, as it should.');
+      },
+    });
+  } finally {
+    view.stop();
+    process.off('SIGINT', onSigint);
+  }
+  const { run: arena, outDir } = result;
 
   const summaries = summarize(arena.results);
   const htmlFile = join(outDir, 'report.html');
@@ -179,17 +238,26 @@ async function cmdRun(argv: string[]): Promise<void> {
   const mdFile = join(outDir, 'results.md');
   writeFileSync(mdFile, markdownSummary(arena, summaries));
 
-  process.stdout.write(`\n${terminalTable(summaries)}\n\n`);
-  const problems = arena.results.filter((r) => r.error && r.status !== 'passed');
-  for (const p of problems) {
-    process.stdout.write(`! ${p.agent}${o(arena.results, p)}: ${p.error!.split(/\r?\n/)[0]}\n`);
+  out(`\n${terminalTable(summaries)}\n`);
+  const notes: string[] = [];
+  for (const p of arena.results.filter((r) => r.error && r.status !== 'passed' && r.status !== 'skipped')) {
+    notes.push(`! ${p.agent}${o(arena.results, p)}: ${p.error!.split(/\r?\n/)[0]}`);
   }
-  if (problems.length) process.stdout.write('\n');
+  for (const r of arena.results.filter((x) => x.testEdits)) {
+    const how = r.testEdits!.reverted ? 'reverted before judging' : 'kept: --allow-test-edits';
+    notes.push(`⚠ ${r.agent}${o(arena.results, r)} edited test files (${how}): ${r.testEdits!.files.join(', ')}`);
+  }
+  if (summaries.some((s) => !s.skipped && s.avgCostUsd === undefined)) {
+    notes.push('  Cost —: the agent did not report one (usual on a subscription such as a ChatGPT plan).');
+  }
+  if (notes.length) out(`${notes.join('\n')}\n`);
+  if (arena.aborted) out('Stopped early: results are partial.');
   const w = winner(summaries);
-  process.stdout.write(w ? `🏆 ${w.displayName} wins.\n` : 'No agent solved it this time.\n');
-  process.stdout.write(`\nReport:   ${relative(process.cwd(), htmlFile)}\nMarkdown: ${relative(process.cwd(), mdFile)}\n`);
-  if (w && w.results.some((r) => r.patchFile)) process.stdout.write(`Keep it:  agent-arena apply ${w.agent}\n`);
+  out(w ? `🏆 ${w.displayName} wins.` : 'No agent solved it this time.');
+  out(`\nReport:   ${relative(process.cwd(), htmlFile)}\nMarkdown: ${relative(process.cwd(), mdFile)}`);
+  if (w && w.results.some((r) => r.patchFile)) out(`Keep it:  agent-arena apply ${w.agent}`);
   if (values.open) openFile(htmlFile);
+  if (arena.aborted) process.exitCode = 130;
 }
 
 async function main(): Promise<void> {

@@ -12,7 +12,9 @@ export interface RunOptions {
   /** Run through the system shell. Only for commands the user wrote (test / setup). */
   shell?: boolean;
   /** Called with every chunk of output, for live logging. */
-  onOutput?: (chunk: string) => void;
+  onOutput?: (chunk: string, stream: 'stdout' | 'stderr') => void;
+  /** Kill the process (and everything it started) when this fires. */
+  signal?: AbortSignal;
 }
 
 const MAX_CAPTURE = 20 * 1024 * 1024;
@@ -42,6 +44,10 @@ export function run(command: string, args: string[], opts: RunOptions): Promise<
       detached: process.platform !== 'win32',
       windowsHide: true,
     };
+    if (opts.signal?.aborted) {
+      resolve({ exitCode: null, timedOut: false, durationMs: 0, stdout: '', stderr: 'stopped before it started' });
+      return;
+    }
     try {
       child = opts.shell
         ? nodeSpawn(command, { ...spawnOpts, shell: true })
@@ -60,11 +66,11 @@ export function run(command: string, args: string[], opts: RunOptions): Promise<
     child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (d: string) => {
       if (stdout.length < MAX_CAPTURE) stdout += d;
-      opts.onOutput?.(d);
+      opts.onOutput?.(d, 'stdout');
     });
     child.stderr?.on('data', (d: string) => {
       if (stderr.length < MAX_CAPTURE) stderr += d;
-      opts.onOutput?.(d);
+      opts.onOutput?.(d, 'stderr');
     });
 
     const timer = opts.timeoutMs
@@ -74,10 +80,14 @@ export function run(command: string, args: string[], opts: RunOptions): Promise<
         }, opts.timeoutMs)
       : undefined;
 
+    const onAbort = () => killTree(child);
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+
     const finish = (exitCode: number | null, extraErr = '') => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
       resolve({
         exitCode,
         timedOut,

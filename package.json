@@ -1,6 +1,6 @@
 {
   "name": "devarena",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Race Claude Code, Codex, OpenCode, Cursor and Gemini CLI on the same task in YOUR repo. Get pass/fail, time, cost and a shareable report.",
   "homepage": "https://github.com/mustaforustamov0120-cloud/agent-arena#readme",
   "repository": {
@@ -18,11 +18,12 @@
   "files": [
     "dist/src",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/test/e2e.test.js dist/test/parsers.test.js",
+    "test": "npm run build && node --test dist/test/e2e.test.js dist/test/parsers.test.js dist/test/units.test.js",
     "prepublishOnly": "npm test"
   },
   "engines": {

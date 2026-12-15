@@ -82,3 +82,59 @@ export function genericUsage(stdout: string): AgentUsage {
     summary: textObj ? trimSummary(textObj.result ?? textObj.text) : undefined,
   };
 }
+
+/** `"C:\...\powershell.exe" -NoProfile -Command 'git status'` or `bash -lc "npm test"` -> the command inside. */
+export function unwrapShell(cmd: string): string {
+  const m = /^\s*"?[^"\s]*(?:powershell|pwsh|bash|sh|zsh|cmd)(?:\.exe)?"?\s+(?:-\S+\s+)*?(?:-Command|-c|-lc|\/c)\s+(.+)$/is.exec(cmd);
+  if (!m) return cmd.trim();
+  const inner = m[1]!.trim();
+  const q = inner[0];
+  return (q === '"' || q === "'") && inner.endsWith(q) ? inner.slice(1, -1).replaceAll(`${q}${q}`, q) : inner;
+}
+
+const slash = (p: string) => p.replace(/\\/g, '/');
+
+/** A path as the user would say it: relative to the repo when it's inside the agent's worktree. */
+function shortPath(p: string, cwd?: string): string {
+  const path = slash(p);
+  const root = cwd ? slash(cwd).replace(/\/+$/, '') : '';
+  if (root && path.toLowerCase().startsWith(`${root.toLowerCase()}/`)) return path.slice(root.length + 1);
+  if (!/^([a-z]:)?\//i.test(path)) return path;
+  return path.split('/').filter(Boolean).slice(-2).join('/');
+}
+
+/** Absolute worktree paths inside a command become "." */
+function relCommand(cmd: string, cwd?: string): string {
+  if (!cwd) return cmd;
+  let out = cmd;
+  for (const form of new Set([cwd, slash(cwd), cwd.replace(/\//g, '\\')])) out = out.split(form).join('.');
+  return out;
+}
+
+const EDIT_TOOLS = /^(write|edit|multiedit|notebookedit|str_replace|apply_patch|create|replace)/i;
+const RUN_TOOLS = /^(bash|powershell|shell|run|exec|terminal|command)/i;
+const READ_TOOLS = /^(read|view|cat|open)/i;
+const SEARCH_TOOLS = /^(grep|glob|search|find|ls|list)/i;
+
+const MAX_ACTIVITY = 72;
+
+function clip(s: string): string {
+  return s.length > MAX_ACTIVITY ? `${s.slice(0, MAX_ACTIVITY - 1)}…` : s;
+}
+
+/** A tool call in a few words for the live view: "run npm test", "edit src/date.js". */
+export function describeTool(name: string, target: unknown, cwd?: string): string {
+  return clip(describe(name, target, cwd));
+}
+
+function describe(name: string, target: unknown, cwd?: string): string {
+  const t = typeof target === 'string' ? target.replace(/\s+/g, ' ').trim() : '';
+  if (RUN_TOOLS.test(name)) return t ? `run ${relCommand(unwrapShell(t), cwd)}` : 'run a command';
+  if (EDIT_TOOLS.test(name)) return t ? `edit ${shortPath(t, cwd)}` : 'edit a file';
+  if (READ_TOOLS.test(name)) return t ? `read ${shortPath(t, cwd)}` : 'read a file';
+  if (SEARCH_TOOLS.test(name)) return t ? `search ${t}` : 'search';
+  if (/^web/i.test(name)) return t ? `${name.toLowerCase()} ${t}` : name.toLowerCase();
+  if (/^(task|agent)$/i.test(name)) return 'start a subagent';
+  if (/^todo/i.test(name)) return 'update its plan';
+  return name;
+}

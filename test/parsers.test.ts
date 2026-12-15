@@ -27,7 +27,29 @@ test('claude: reads cost, tokens incl. cache, turns and result', () => {
     summary: 'Fixed the parser.',
     reportedError: false,
     errorMessage: undefined,
+    model: undefined,
+    actions: undefined,
   });
+});
+
+test('claude: stream-json gives model, steps and live activity', () => {
+  const out = [
+    '{"type":"system","subtype":"init","model":"claude-opus-5-5","tools":["Bash"]}',
+    '{"type":"assistant","message":{"content":[{"type":"text","text":"Let me look."},{"type":"tool_use","name":"Read","input":{"file_path":"/w/src/date.js"}}]}}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/w/src/date.js"}}]}}',
+    '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"npm test"}}]}}',
+    '{"type":"result","subtype":"success","is_error":false,"num_turns":4,"result":"Done.","total_cost_usd":0.2,"usage":{"input_tokens":10,"output_tokens":5}}',
+  ];
+  const u = claude.parse(out.join('\n'));
+  assert.equal(u.model, 'claude-opus-5-5');
+  assert.equal(u.actions, 3);
+  assert.equal(u.costUsd, 0.2);
+  assert.equal(u.summary, 'Done.');
+  assert.equal(claude.activity!(out[1]!), 'read src/date.js');
+  assert.equal(claude.activity!(out[2]!), 'edit src/date.js');
+  assert.equal(claude.activity!(out[3]!), 'run npm test');
+  assert.equal(claude.activity!(out[0]!), undefined);
+  assert.equal(claude.activity!('not json'), undefined);
 });
 
 test('claude: prompt goes on stdin, safe mode by default', () => {
@@ -36,6 +58,14 @@ test('claude: prompt goes on stdin, safe mode by default', () => {
   assert.ok(inv.args.includes('acceptEdits'));
   assert.ok(!inv.args.includes('--dangerously-skip-permissions'));
   assert.ok(claude.build({ prompt: 'x', cwd: '.', fullAuto: true }).args.includes('--dangerously-skip-permissions'));
+  // In safe mode Claude may run the judge, and only the judge.
+  const judged = claude.build({ prompt: 'x', cwd: '.', fullAuto: false, testCommand: 'npm test' }).args;
+  assert.deepEqual(judged.slice(judged.indexOf('--allowedTools'), judged.indexOf('--allowedTools') + 3), [
+    '--allowedTools',
+    'Bash(npm test)',
+    'PowerShell(npm test)',
+  ]);
+  assert.ok(!claude.build({ prompt: 'x', cwd: '.', fullAuto: true, testCommand: 'npm test' }).args.includes('--allowedTools'));
 });
 
 test('codex: sums usage over turns and keeps the last agent message', () => {
@@ -128,19 +158,27 @@ test('rank: passing beats failing, then cheaper, then faster; skipped last', () 
     r('skipme', 'skipped', 0),
     r('pricey', 'passed', 10, 2),
     r('cheap', 'passed', 50, 0.5),
-    r('nocost', 'passed', 5),
   ]);
   assert.deepEqual(
     s.map((x) => [x.agent, x.rank]),
     [
       ['cheap', 1],
       ['pricey', 2],
-      ['nocost', 3],
-      ['slowfail', 4],
+      ['slowfail', 3],
       ['skipme', undefined],
     ],
   );
   assert.equal(winner(s)?.agent, 'cheap');
+});
+
+test('rank: an agent that reports no cost is not punished for it; time decides', () => {
+  // Codex on a ChatGPT plan reports tokens but no dollars.
+  const s = summarize([r('claude', 'passed', 70, 0.57), r('codex', 'passed', 40), r('crash', 'error', 1)]);
+  assert.deepEqual(
+    s.map((x) => x.agent),
+    ['codex', 'claude', 'crash'],
+  );
+  assert.equal(winner(s)?.agent, 'codex');
 });
 
 test('rank: pass rate across several runs', () => {

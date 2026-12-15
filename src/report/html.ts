@@ -51,6 +51,15 @@ function runDetail(r: AgentRunResult, multi: boolean): string {
   const parts: string[] = [];
   if (multi) parts.push(`<h4>Run ${r.run} · <span class="st ${r.status}">${STATUS_LABEL[r.status]}</span> · ${fmtDuration(r.durationMs)} · ${fmtCost(r.usage.costUsd)}</h4>`);
   if (r.error) parts.push(`<p class="err">${esc(r.error)}</p>`);
+  if (r.testEdits) {
+    const edits = r.testEdits.patchFile && existsSync(r.testEdits.patchFile) ? readFileSync(r.testEdits.patchFile, 'utf8') : '';
+    parts.push(
+      `<p class="warn">⚠ Edited existing test files: ${r.testEdits.files.map((f) => `<code>${esc(f)}</code>`).join(' ')}. ${
+        r.testEdits.reverted ? 'Those edits were reverted before judging, and are not in the patch below.' : 'Judged with those edits (--allow-test-edits).'
+      }</p>`,
+    );
+    if (edits) parts.push(`<details><summary>Test edits (reverted)</summary><pre class="diff">${diffHtml(edits)}</pre></details>`);
+  }
   if (r.usage.summary) parts.push(`<blockquote>${esc(r.usage.summary)}</blockquote>`);
   if (r.diff.files.length) {
     parts.push(`<p class="files">${r.diff.files.map((f) => `<code>${esc(f)}</code>`).join(' ')}</p>`);
@@ -77,7 +86,7 @@ function card(s: AgentSummary): string {
   return `<section class="card ${s.rank === 1 && !s.skipped ? 'win' : ''}" id="${esc(s.agent)}">
   <header>
     <span class="medal">${medal(s.rank)}</span>
-    <div><h3>${esc(s.displayName)}</h3>${s.version ? `<span class="muted ver">${esc(s.version)}</span>` : ''}</div>
+    <div><h3>${esc(s.displayName)}</h3>${[s.model, s.version].filter(Boolean).length ? `<span class="muted ver">${esc([s.model, s.version].filter(Boolean).join(' · '))}</span>` : ''}</div>
     <span class="st ${status}">${esc(label)}</span>
   </header>
   <dl class="metrics">
@@ -85,6 +94,7 @@ function card(s: AgentSummary): string {
     <div><dt>Cost</dt><dd>${fmtCost(s.avgCostUsd)}</dd></div>
     <div><dt>Tokens</dt><dd>${fmtTokens(s.avgTokens)}</dd></div>
     <div><dt>Lines changed</dt><dd>${s.skipped ? '—' : Math.round(s.avgLinesChanged)}</dd></div>
+    <div><dt>Steps</dt><dd>${s.avgActions === undefined ? '—' : Math.round(s.avgActions)}</dd></div>
   </dl>
   ${s.results.map((r) => runDetail(r, s.runs > 1)).join('\n<hr>\n')}
 </section>`;
@@ -117,7 +127,7 @@ export function htmlReport(run: ArenaRun, summaries: AgentSummary[]): string {
     .map(
       (s) => `<tr class="${s.skipped ? 'skip' : ''}">
   <td class="rank">${medal(s.rank)}</td>
-  <td><a href="#${esc(s.agent)}">${esc(s.displayName)}</a></td>
+  <td><a href="#${esc(s.agent)}">${esc(s.displayName)}</a>${s.model ? `<div class="muted ver">${esc(s.model)}</div>` : ''}</td>
   <td><span class="st ${s.skipped ? 'skipped' : s.results[0]!.status}">${s.skipped ? 'Not installed' : s.runs > 1 && s.hasTests ? `${s.passes}/${s.runs}` : STATUS_LABEL[s.results[0]!.status]}</span></td>
   <td><div class="num">${fmtDuration(s.medianMs)}</div>${s.skipped ? '' : bar(s.medianMs, maxMs, 'time')}</td>
   <td><div class="num">${fmtCost(s.avgCostUsd)}</div>${s.skipped ? '' : bar(s.avgCostUsd, maxCost, 'cost')}</td>
@@ -173,7 +183,7 @@ h2{font-size:20px;margin:40px 0 14px}
 .card h3{margin:0;font-size:18px}
 .medal{font-size:26px;min-width:34px}
 .ver{font-size:12px}
-.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0}
+.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:16px 0}
 .metrics div{background:var(--bg);border-radius:8px;padding:8px 12px}
 dt{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums;font-size:17px}
@@ -191,6 +201,8 @@ summary .add,summary .del{background:none;font-weight:700}
 pre.diff .hunk{color:var(--accent)}
 pre.diff .meta{color:var(--muted);font-weight:600}
 .err{color:var(--bad);white-space:pre-wrap;font-size:14px}
+.warn{background:var(--warnbg);color:var(--warn);border-radius:8px;padding:8px 12px;font-size:14px}
+.banner{background:var(--warnbg);color:var(--warn);border-radius:10px;padding:10px 14px;margin:0 0 16px;font-weight:600}
 .muted{color:var(--muted)}
 hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 footer{margin-top:48px;color:var(--muted);font-size:13px;text-align:center}
@@ -209,7 +221,11 @@ footer a{color:var(--accent)}
     ${run.testCommand ? `<span>Judged by <code>${esc(run.testCommand)}</code></span>` : '<span>No test command: ranked by clean finish, cost, time</span>'}
     <span>${esc(date.toUTCString())}</span>
     <span>${run.fullAuto ? 'Full-auto permissions' : 'Default (safe) permissions'}</span>
+    ${run.baseline ? `<span>Baseline: ${run.baseline.error ? 'could not run' : run.baseline.passed ? '<b>already passes</b>' : 'fails before any change ✓'}</span>` : ''}
+    ${run.protectTests ? '<span>Edits to existing tests reverted before judging</span>' : ''}
   </div>
+  ${run.aborted ? '<p class="banner">Stopped early with Ctrl+C: these results are partial.</p>' : ''}
+  ${run.baseline?.passed ? `<p class="banner">The test already passed before any agent touched the code, so it can't tell the agents apart.</p>` : ''}
   <table>
     <thead><tr><th></th><th>Agent</th><th>Result</th><th>Time</th><th>Cost</th><th>Tokens</th></tr></thead>
     <tbody>

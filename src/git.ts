@@ -40,6 +40,31 @@ export async function removeWorktree(root: string, path: string): Promise<void> 
   await run('git', ['worktree', 'prune'], { cwd: root });
 }
 
+/**
+ * Files that existed at the base commit and that the agent modified or deleted (renames count as
+ * the old path being deleted). New files are not listed. Stages the agent's work as a side effect.
+ */
+export async function changedExistingFiles(worktree: string, base: string): Promise<string[]> {
+  await git(worktree, 'add', '-A');
+  const out = await git(worktree, 'diff', '--cached', '--name-status', '--no-renames', base);
+  const files: string[] = [];
+  for (const line of out.split(/\r?\n/)) {
+    const m = /^([MDT])\t(.+)$/.exec(line);
+    if (m) files.push(m[2]!);
+  }
+  return files;
+}
+
+/** The staged diff of just these files against the base commit. */
+export async function diffOf(worktree: string, base: string, files: string[]): Promise<string> {
+  return git(worktree, 'diff', '--cached', '--binary', base, '--', ...files);
+}
+
+/** Put these files back exactly as they were at the base commit (restores deleted ones too). */
+export async function restoreFiles(worktree: string, base: string, files: string[]): Promise<void> {
+  if (files.length) await git(worktree, 'checkout', base, '--', ...files);
+}
+
 /** Stage everything the agent did (new files too) and diff it against the base commit. */
 export async function collectDiff(worktree: string, base: string): Promise<{ patch: string; stat: DiffStat }> {
   await git(worktree, 'add', '-A');

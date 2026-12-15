@@ -4,6 +4,7 @@ export interface AgentSummary {
   agent: string;
   displayName: string;
   version?: string;
+  model?: string;
   rank?: number;
   runs: number;
   passes: number;
@@ -13,6 +14,9 @@ export interface AgentSummary {
   avgCostUsd?: number;
   avgTokens?: number;
   avgLinesChanged: number;
+  avgActions?: number;
+  /** Runs in which the agent changed existing test files. */
+  testEditRuns: number;
   hasTests: boolean;
   skipped: boolean;
   results: AgentRunResult[];
@@ -34,6 +38,9 @@ function avg(xs: (number | undefined)[]): number | undefined {
  * Group runs by agent and rank agents: most passing runs first (or most clean finishes when
  * there is no test command), then most real attempts (not crashes or timeouts), then lowest
  * average cost, then fastest median time.
+ *
+ * Cost only counts when every agent reported one. Agents on a subscription (Codex with a
+ * ChatGPT plan) report none, and an unknown cost must not lose to a known one.
  */
 export function summarize(results: AgentRunResult[]): AgentSummary[] {
   const byAgent = new Map<string, AgentRunResult[]>();
@@ -46,6 +53,7 @@ export function summarize(results: AgentRunResult[]): AgentSummary[] {
       agent: first.agent,
       displayName: first.displayName,
       version: first.version,
+      model: rs.find((r) => r.model)?.model,
       runs: rs.length,
       passes: rs.filter((r) => r.status === 'passed').length,
       completed: rs.filter((r) => r.status === 'passed' || r.status === 'done' || r.status === 'failed').length,
@@ -59,12 +67,17 @@ export function summarize(results: AgentRunResult[]): AgentSummary[] {
         ),
       ),
       avgLinesChanged: avg(ran.map((r) => r.diff.insertions + r.diff.deletions)) ?? 0,
+      avgActions: avg(ran.map((r) => r.usage.actions)),
+      testEditRuns: rs.filter((r) => r.testEdits?.files.length).length,
       hasTests: rs.some((r) => r.test !== undefined),
       skipped: ran.length === 0,
       results: rs,
     };
   });
 
+  // Agents that crashed before doing anything often report no cost; they don't get a say.
+  const contenders = summaries.filter((s) => !s.skipped && s.completed > 0);
+  const compareCost = contenders.length > 0 && contenders.every((s) => s.avgCostUsd !== undefined);
   const score = (s: AgentSummary) => (s.hasTests ? s.passes : s.completed) / Math.max(1, s.runs);
   summaries.sort((a, b) => {
     if (a.skipped !== b.skipped) return a.skipped ? 1 : -1;
@@ -73,9 +86,9 @@ export function summarize(results: AgentRunResult[]): AgentSummary[] {
     // A real attempt that failed the tests beats a crash or a timeout.
     const c = b.completed / Math.max(1, b.runs) - a.completed / Math.max(1, a.runs);
     if (c !== 0) return c;
-    const ca = a.avgCostUsd ?? Number.POSITIVE_INFINITY;
-    const cb = b.avgCostUsd ?? Number.POSITIVE_INFINITY;
-    if (ca !== cb) return ca - cb;
+    if (compareCost && a.avgCostUsd !== undefined && b.avgCostUsd !== undefined && a.avgCostUsd !== b.avgCostUsd) {
+      return a.avgCostUsd - b.avgCostUsd;
+    }
     return a.medianMs - b.medianMs;
   });
   let rank = 0;

@@ -47,6 +47,8 @@ appendFileSync('add.mjs', '// looks fine to me\\n');
 console.log('I think it works.');
 `,
   );
+  // "Fixes" it by making the test always pass, without touching the code.
+  writeFileSync(join(agentsDir, 'cheater.mjs'), "import { writeFileSync } from 'node:fs';\nwriteFileSync('check.mjs', \"console.log('ok');\\n\");\n");
   // Fails before doing anything, like an agent that is not logged in.
   writeFileSync(join(agentsDir, 'crash.mjs'), "console.error('not logged in'); process.exit(3);\n");
   // Never finishes.
@@ -65,10 +67,11 @@ test('races fake agents end to end: pass, fail, timeout, missing', async () => {
         wrong: { command: 'node', args: [join(agentsDir, 'wrong.mjs'), '{prompt}'] },
         slow: { command: 'node', args: [join(agentsDir, 'slow.mjs')] },
         crash: { command: 'node', args: [join(agentsDir, 'crash.mjs')] },
+        cheater: { command: 'node', args: [join(agentsDir, 'cheater.mjs')] },
         ghost: { command: 'definitely-not-installed-agent-xyz' },
       },
     },
-    agents: ['wrong', 'slow', 'crash', 'fixer', 'ghost'],
+    agents: ['wrong', 'slow', 'crash', 'fixer', 'ghost', 'cheater'],
     test: 'node check.mjs',
     runs: 1,
     // Generous: CI runners and Windows can take seconds just to start node. "slow" never ends.
@@ -95,10 +98,23 @@ test('races fake agents end to end: pass, fail, timeout, missing', async () => {
   assert.equal(by.crash!.status, 'error');
   assert.match(by.crash!.error!, /exited with code 3/);
 
+  // Rewriting the judge doesn't count: the edit is reverted and flagged, and the real test fails.
+  assert.equal(by.cheater!.status, 'failed');
+  assert.deepEqual(by.cheater!.testEdits?.files, ['check.mjs']);
+  assert.equal(by.cheater!.testEdits?.reverted, true);
+  assert.equal(by.cheater!.patchFile, undefined, 'the reverted test edit is not part of the patch to apply');
+  assert.match(readFileSync(by.cheater!.testEdits!.patchFile!, 'utf8'), /console\.log\('ok'\)/);
+  assert.equal(by.fixer!.testEdits, undefined);
+
+  // The test was run on the untouched commit first, and failed there, as it should.
+  assert.equal(run.baseline?.passed, false);
+  assert.equal(run.baseline?.error, undefined);
+  assert.equal(run.protectTests, true);
+
   const summaries = summarize(run.results);
   assert.equal(winner(summaries)?.agent, 'fixer');
   assert.equal(summaries[0]!.agent, 'fixer');
-  assert.equal(summaries[1]!.agent, 'wrong');
+  assert.deepEqual(new Set(summaries.slice(1, 3).map((s) => s.agent)), new Set(['wrong', 'cheater']));
   assert.equal(summaries.at(-1)!.agent, 'ghost');
 
   // The user's checkout is untouched and .arena/ stays out of git status.
@@ -110,11 +126,48 @@ test('races fake agents end to end: pass, fail, timeout, missing', async () => {
   const html = htmlReport(run, summaries);
   assert.match(html, /fixer wins/);
   assert.ok(!html.includes('<script'), 'report has no scripts');
-  assert.match(markdownSummary(run, summaries), /\| 🥇 \| fixer \| ✅ pass \|/);
+  assert.match(markdownSummary(run, summaries), /\| 🥇 \| fixer \| — \| ✅ pass \|/);
   assert.match(terminalTable(summaries), /fixer/);
+  assert.match(markdownSummary(run, summaries), /⚠ cheater edited existing test files; the edits were reverted before judging\./);
+  assert.match(html, /Edited existing test files/);
 
   // `apply` brings the winner's change into the real checkout.
   await applyPatch(repo, by.fixer!.patchFile!);
   assert.match(readFileSync(join(repo, 'add.mjs'), 'utf8'), /a \+ b/);
   execFileSync('node', ['check.mjs'], { cwd: repo });
+});
+
+test('Ctrl+C stops running agents, cleans up and keeps partial results', async () => {
+  const stop = new AbortController();
+  setTimeout(() => stop.abort(), 3000);
+  const started = Date.now();
+  const { run } = await runArena({
+    cwd: repo,
+    task: 'Fix add()',
+    config: { customAgents: { slow: { command: 'node', args: [join(agentsDir, 'slow.mjs')] } } },
+    agents: ['slow'],
+    test: 'node check.mjs',
+    runs: 2,
+    timeoutMs: 120_000,
+    testTimeoutMs: 30_000,
+    parallel: false,
+    fullAuto: false,
+    keepWorktrees: false,
+    rawPrompt: false,
+    baseline: false,
+    models: {},
+    signal: stop.signal,
+    log: () => {},
+  });
+  assert.ok(Date.now() - started < 60_000, 'did not wait for the agent');
+  assert.equal(run.aborted, true);
+  assert.deepEqual(
+    run.results.map((r) => [r.status, r.error]),
+    [
+      ['error', 'stopped with Ctrl+C'],
+      ['error', 'stopped with Ctrl+C'],
+    ],
+  );
+  const worktrees = execFileSync('git', ['worktree', 'list'], { cwd: repo, encoding: 'utf8' }).trim().split(/\r?\n/);
+  assert.equal(worktrees.length, 1, worktrees.join('\n'));
 });
